@@ -336,7 +336,8 @@
       var sold = rows.filter(function (r) { return r.f.status === 'Sold'; }), open = rows.filter(function (r) { return r.f.status !== 'Sold'; });
       var sum = function (a, fn) { return a.reduce(function (s, r) { return s + fn(r); }, 0); };
       var capOpen = sum(open, function (r) { return Number(r.f.cashInvested) || 0; });
-      var realized = sum(sold, function (r) { return r.x.profit; }), projected = sum(open, function (r) { return r.x.profit; });
+      var ifSoldProfit = function (r) { return r.x.ifSold ? r.x.ifSold.profit : r.x.profit; };
+      var realized = sum(sold, function (r) { return r.x.profit; }), projected = sum(open, ifSoldProfit);
       var capSold = sum(sold, function (r) { return Number(r.f.cashInvested) || 0; });
       var roiSold = capSold ? realized / capSold : null, roiOpen = capOpen ? projected / capOpen : null;
       var stakes = rows.map(function (r) { return myStake(r.f, r.x); }).filter(Boolean);
@@ -345,16 +346,16 @@
         '<div class="row" style="margin-bottom:18px"><a class="btn gold" href="#/calculator">New Estimate</a></div></div>';
       html += '<div class="grid g4">' +
         kpi('Capital In Open Flips', money(capOpen, 0), 'Cash invested, excluding loans') +
-        kpi('Projected Profit (Open)', sMoney(projected, 0), pct(roiOpen, 0) + ' on cash in open flips', projected < 0 ? 'bad' : 'good', { v: roiOpen, max: 1, tone: roiOpen < 0 ? 'bad' : 'good', label: pct(roiOpen, 0) }) +
+        kpi('If Sold Profit (Open)', sMoney(projected, 0), 'Projection only, at each open flip’s projected sale price · ' + pct(roiOpen, 0) + ' on cash in open flips', projected < 0 ? 'bad' : 'good', { v: roiOpen, max: 1, tone: roiOpen < 0 ? 'bad' : 'good', label: pct(roiOpen, 0) }) +
         kpi('Realized Profit (Sold)', sMoney(realized, 0), sold.length + ' sold flip' + (sold.length === 1 ? '' : 's'), realized < 0 ? 'bad' : 'good') +
         kpi('Return On Cash (Sold)', sPct(roiSold), 'Profit ÷ cash invested', null, { v: roiSold, max: 1, tone: roiSold < 0 ? 'bad' : 'good', label: pct(roiSold, 0) }) + '</div>';
       if (stakes.length) {
         var yc = stakes.reduce(function (s, i) { return s + i.capital; }, 0), yp = stakes.reduce(function (s, i) { return s + i.profitShare; }, 0);
         html += '<div class="label">Your Share</div><div class="grid g3">' + kpi('Your Capital In', money(yc, 0), 'Across ' + stakes.length + ' flip' + (stakes.length === 1 ? '' : 's')) +
-          kpi('Your Profit Share', sMoney(yp, 0), 'Sold + projected', yp < 0 ? 'bad' : 'good') + kpi('Your Total Payout', money(yc + yp, 0), 'Capital returned first, then your split') + '</div>';
+          kpi('Your Profit Share', sMoney(yp, 0), 'Sold flips only. Open flips split profit only after an actual sale.', yp < 0 ? 'bad' : 'good') + kpi('Your Total Payout', money(yc + yp, 0), 'Your cash in, plus your profit share on sold flips') + '</div>';
       }
-      html += '<div class="grid g21" style="margin-top:16px"><div class="card rule"><h2>Cash In Vs Profit</h2><p class="meta">By flip · sold and projected</p>' +
-        vbars(rows.map(function (r) { return { label: r.f.address, a: Number(r.f.cashInvested) || 0, b: r.x.profit }; }), { id: 'vbI', name: 'Cash In', key: '#000007' }, { id: 'vbE', name: 'Profit', key: '#1FA855', neg: true }) + '</div>' +
+      html += '<div class="grid g21" style="margin-top:16px"><div class="card rule"><h2>Cash In Vs Profit</h2><p class="meta">By flip · sold, and open flips if sold</p>' +
+        vbars(rows.map(function (r) { return { label: r.f.address, a: Number(r.f.cashInvested) || 0, b: ifSoldProfit(r) }; }), { id: 'vbI', name: 'Cash In', key: '#000007' }, { id: 'vbE', name: 'Profit', key: '#1FA855', neg: true }) + '</div>' +
         '<div class="card rule"><h2>Annualized Return · Sold</h2><p class="meta">Simple annualized, purchase to close</p>' +
         (ann.length ? hbars(ann.map(function (r) { return { label: r.f.address + ' · ' + r.x.daysHeld + ' days', value: r.x.simpleAnnual, display: sPct(r.x.simpleAnnual), tone: r.x.simpleAnnual < 0 ? 'bad' : 'good' }; })) : '<p class="empty">No sold flips with both dates yet.</p>') +
         '<div class="statgrid"><div>Total Cash In' + lock('Sum of cash invested across flips — locked') + '<b>' + money(capOpen + capSold, 0) + '</b></div><div>Open<b>' + open.length + '</b></div><div>Sold<b>' + sold.length + '</b></div></div></div></div>';
@@ -477,12 +478,12 @@
   function flipCards(rows) {
     if (!rows.length) return '<p class="empty">Nothing here yet.</p>';
     return '<div class="grid g2">' + rows.map(function (r) {
-      var f = r.f, x = r.x, roi = x.roiCash;
+      var f = r.f, x = r.x, open = f.status !== 'Sold', px = open && x.ifSold ? x.ifSold : x, roi = px.roiCash;
       return '<div class="card flipcard rule" data-id="' + esc(f.id) + '" tabindex="0"><div class="spread"><div><div class="addr">' + esc(f.address) + '</div><div class="meta">' + esc(f.city) + '</div></div>' +
         '<div class="row"><span class="pill s-' + esc(f.status.replace(/\s/g, '')) + '">' + esc(f.status) + '</span>' + (f.myRole === 'admin' ? '<span class="pill admin">Flip Admin</span>' : '') + '</div></div>' +
-        '<div class="spread" style="margin-top:10px;align-items:center"><div class="mini" style="flex:1"><div>Purchase<b>' + money(f.purchasePrice, 0) + '</b></div><div>' + (f.status === 'Sold' ? 'Sold For' : 'Projected Sale') + '<b>' + money(f.salePrice, 0) + '</b></div><div>' + (f.status === 'Sold' ? 'Profit' : 'Proj. Profit') + '<b>' + sMoney(x.profit, 0) + '</b></div>' +
+        '<div class="spread" style="margin-top:10px;align-items:center"><div class="mini" style="flex:1"><div>Purchase<b>' + money(f.purchasePrice, 0) + '</b></div><div>' + (f.status === 'Sold' ? 'Sold For' : 'Projected Sale') + '<b>' + money(f.salePrice, 0) + '</b></div><div>' + (f.status === 'Sold' ? 'Profit' : 'If Sold Profit') + '<b>' + sMoney(px.profit, 0) + '</b></div>' +
         '<div>Rehab Spent<b>' + money(f.rehabSpent, 0) + '</b></div><div>Cash In<b>' + money(f.cashInvested, 0) + '</b></div><div>Days Held<b>' + (x.needsSaleDate ? (soldYear(f) ? 'Sold ' + soldYear(f) + ' ' : '') + '<span class="pill warn">Needs Date</span>' : (x.daysHeld || '—')) + '</b></div></div>' +
-        donut(roi || 0, 1, pct(roi, 0), 'Return On Cash', roi == null ? 'gold' : (roi >= 0 ? 'good' : 'bad'), 96) + '</div></div>';
+        donut(roi || 0, 1, pct(roi, 0), open ? 'If Sold Return' : 'Return On Cash', roi == null ? 'gold' : (roi >= 0 ? 'good' : 'bad'), 96) + '</div></div>';
     }).join('') + '</div>';
   }
   function bindCards() { document.querySelectorAll('.flipcard').forEach(function (c) { c.onclick = function () { location.hash = '#/flip/' + c.dataset.id; }; c.onkeydown = function (e) { if (e.key === 'Enter') c.onclick(); }; }); }
@@ -911,13 +912,31 @@
         (can ? '<select id="st" class="btn" aria-label="Status">' + STATUSES.map(function (s) { return '<option' + (s === f.status ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select>' : '<span class="pill s-' + esc(f.status.replace(/\s/g, '')) + '">' + esc(f.status) + '</span>') +
         tipToggle({ can: can }) + '<button class="btn" id="pdf" type="button">PDF Report</button>' + (can ? '<button class="btn" id="invs">Investors</button>' : '') + (can ? '<button class="btn gold" id="inv">Invite User</button>' : '') + '</div></div>';
       if (TIPS && TIPS.edit && can) html += '<div id="edpanel" class="card rule" style="margin-top:18px"></div>';
-      html += '<div class="grid g4" style="margin-top:4px">' +
+      var ifs = sold ? null : x.ifSold, acc = sold ? null : x.accrued;
+      if (!sold) html += '<div class="grid g4" style="margin-top:4px">' +
+        kpi('Cash In', money(f.cashInvested, 0), 'Partners’ cash put in so far') +
+        kpi('Owed To Partners Today', money(x.owedToPartners, 0), 'Each partner’s cash in, paid back first. Profit is split only after an actual sale.') +
+        (acc ? kpi('Loan Payoff Today', money(acc.payoff, 0), money(acc.loan, 0) + ' loan + ' + money(acc.interest) + ' interest accrued') : kpi('Total Cost To Date', money(x.totalCost, 0), 'Price plus costs paid so far')) +
+        kpi('Days Held So Far', x.daysHeld || '—', 'Since ' + (C.fmtDate(C.purchaseDateOf(f) || f.purchaseDate) || 'purchase')) + '</div>';
+      else html += '<div class="grid g4" style="margin-top:4px">' +
         kpi(sold ? 'Profit' : 'Projected Profit', sMoney(x.profit, 0), sold ? '' : 'At a ' + money(f.salePrice, 0) + ' sale', x.profit < 0 ? 'bad' : 'good') +
         kpi('Return On Cash', sPct(x.roiCash), 'On ' + money(f.cashInvested, 0) + ' cash in') +
         kpi('Return On Total Cost', sPct(x.roiCost), 'On ' + money(x.totalCost, 0) + ' all-in') +
         kpi(sold ? annualizedDisplay(x).title : 'Days Held So Far', sold ? annualizedDisplay(x).html : (x.daysHeld || '—'),
           sold ? (x.daysHeld ? x.daysHeld + ' days, purchase to sale' : 'Add the sale close date') : 'Since ' + (C.fmtDate(C.purchaseDateOf(f) || f.purchaseDate) || 'purchase')) + '</div>';
       var nums = C.numbersDisplayOf(f, x);
+      if (!sold) {
+        var cst = x.costs || {};
+        html += '<div class="grid g2" style="margin-top:22px"><div class="card rule"><h2>The Numbers' + info('Actual to date: only money already paid, plus lender interest accrued through today. Projected sale figures are under If Sold.', 'h:Actual') + '</h2><div class="lines">' +
+          ln('Purchase Price', money(f.purchasePrice)) + ln('Loan' + (f.lender ? ' · ' + esc(f.lender) : ''), money(nums.loan)) + (f.interestRate ? ln('Interest Rate', (Number(f.interestRate) || 0).toFixed(3).replace(/\.?0+$/, '') + '%') : '') +
+          (acc ? ln('Interest Starts', C.fmtDate(acc.start) || acc.start) + ln('Interest Accrued · ' + acc.days + ' Days', money(acc.interest), '', { lock: 'Loan × rate × days ÷ 365, through today (' + money(acc.perDay) + ' a day) — locked' }) + ln('Loan Payoff Today', money(acc.payoff), '', { lock: 'Loan plus interest accrued through today — locked' }) : '') +
+          (x.loanPayMode === 'monthly' && C.n(f.monthlyPayment) > 0 ? ln('Monthly Payment', money(f.monthlyPayment)) : '') +
+          ln('Buying Closing Costs', money(cst.buying), '', { close: 'Buying' }) + ln('Rehab Spent', money(cst.rehab), '', { lock: 'Total of this property’s Rehab expense entries — locked' }) + ln('Holding Costs', money(cst.holding), '', { lock: 'Holding expense entries already paid — locked' }) +
+          (cst.selling ? ln('Selling Costs Paid', money(cst.selling), '', { lock: 'Selling expense entries already paid (not the projected sale costs) — locked' }) : '') +
+          (cst.after ? ln(esc(f.otherCostsLabel || 'Other Costs'), money(cst.after), '', { lock: 'After-Sale expense entries already paid — locked' }) : '') +
+          (nums.purchaseCredits ? ln('Purchase Credits', '<span class="pos">' + money(nums.purchaseCredits) + '</span>', '', { tip: 'Purchase-side credits (for example escrow credits at purchase). They reduce total cost and cash in.' }) : '') +
+          ln('Total Cost To Date', money(x.totalCost), 'tot', { lock: 'Price plus costs paid' + (acc ? ' plus interest accrued to today' : '') + ', minus purchase credits — locked' }) + '</div></div>';
+      } else
       html += '<div class="grid g2" style="margin-top:22px"><div class="card rule"><h2>The Numbers' + info(f.notes || '', 'h:Notes') + '</h2><div class="lines">' +
         ln('Purchase Price', money(f.purchasePrice)) + ln('Loan' + (f.lender ? ' · ' + esc(f.lender) : ''), money(nums.loan)) + (f.interestRate ? ln('Interest Rate', (Number(f.interestRate) || 0).toFixed(3).replace(/\.?0+$/, '') + '%') : '') +
         (!sold && x.loanPayMode === 'monthly' && C.n(f.monthlyPayment) > 0 ? ln('Monthly Payment', money(f.monthlyPayment)) : '') +
@@ -931,9 +950,26 @@
       html += '<div class="card rule"><h2>Rehab Budget Vs Spent</h2><p class="meta">' + money(f.rehabSpent, 0) + ' of ' + money(f.rehabBudget, 0) + '</p><div class="bar" style="margin:10px 0 6px"><i class="' + (budgetPct > 1 ? 'over' : '') + '" style="width:' + Math.min(100, budgetPct * 100).toFixed(1) + '%"></i></div>' +
         '<p class="sub2">' + (x.rehabVariance > 0 ? '<span class="neg">' + money(x.rehabVariance) + '</span> over budget' : x.rehabVariance < 0 ? '<span class="pos">' + money(-x.rehabVariance) + '</span> under budget' : 'On budget') + '</p>' +
         '<hr class="sep"><h2>Partners</h2>' +
-        (x.investors.length ? '<table class="t"><thead><tr><th>Partner</th><th class="r">Capital</th><th class="r">Split</th><th class="r">Profit Share</th><th class="r">Payout</th></tr></thead><tbody>' + x.investors.map(function (i) { return '<tr><td>' + esc(i.name) + '</td><td class="r num">' + money(i.capital, 0) + '</td><td class="r">' + pct(i.split, 1) + (i.splitMode === 'manual' ? info('Manual split: an agreed percentage, not the cash share') : '') + '</td><td class="r num">' + sMoney(i.profitShare, 0) + '</td><td class="r num"><b>' + money(i.distribution, 0) + '</b></td></tr>'; }).join('') + '</tbody></table>' : '<p class="empty">No partners listed.</p>') +
+        (!x.investors.length ? '<p class="empty">No partners listed.</p>' : !sold ?
+          '<table class="t"><thead><tr><th>Partner</th><th class="r">Cash In</th><th class="r">Split</th><th class="r">Owed Back Today' + info('Each partner’s own cash in. Profit or loss is split only when the property actually sells (see If Sold).', 'h:OwedBack') + '</th></tr></thead><tbody>' + x.investors.map(function (i) { return '<tr><td>' + esc(i.name) + '</td><td class="r num">' + money(i.capital) + '</td><td class="r">' + pct(i.split, 1) + (i.splitMode === 'manual' ? info('Manual split: an agreed percentage, not the cash share') : '') + '</td><td class="r num"><b>' + money(i.distribution) + '</b></td></tr>'; }).join('') + '<tr class="tot"><td><b>Total</b></td><td class="r num"><b>' + money(f.cashInvested) + '</b></td><td></td><td class="r num"><b>' + money(x.owedToPartners) + '</b></td></tr></tbody></table>' :
+          '<table class="t"><thead><tr><th>Partner</th><th class="r">Capital</th><th class="r">Split</th><th class="r">Profit Share</th><th class="r">Payout</th></tr></thead><tbody>' + x.investors.map(function (i) { return '<tr><td>' + esc(i.name) + '</td><td class="r num">' + money(i.capital, 0) + '</td><td class="r">' + pct(i.split, 1) + (i.splitMode === 'manual' ? info('Manual split: an agreed percentage, not the cash share') : '') + '</td><td class="r num">' + sMoney(i.profitShare, 0) + '</td><td class="r num"><b>' + money(i.distribution, 0) + '</b></td></tr>'; }).join('') + '</tbody></table>') +
         '<hr class="sep"><div class="mini"><div>Purchased' + info(f.datesNote || '', 'h:Dates') + '<b>' + (purchasedText(f)) + '</b></div><div>Sold<b>' + (sold ? soldCell(f) : '—') + '</b></div><div>Cash In' + lock('Sum of each partner’s purchase cash and the expenses they paid — locked') + '<b>' + money(f.cashInvested, 0) + '</b></div></div></div></div>';
       if (x.payout) html += payoutCard(x.payout);
+      if (ifs) {
+        var ic = ifs.costs || {};
+        html += '<div class="label">If Sold' + info(f.notes || 'Projection only, at the projected sale price. Not actual numbers.', 'h:Notes') + '</div><div class="grid g2"><div class="card rule"><h2>If Sold At ' + money(f.salePrice, 0) + '</h2><p class="meta">Projection only · not actual</p><div class="lines">' +
+          ln('Projected Sale Price', money(f.salePrice)) + ln('Buying Closing Costs', money(ic.buying)) + ln('Rehab Spent', money(ic.rehab)) + (ic.holding ? ln('Holding Costs', money(ic.holding)) : '') +
+          (ifs.estLoanPayments ? ln((ifs.estLoanLabel || 'Loan Interest') + (ifs.interestThrough ? ' Through ' + (C.fmtDate(ifs.interestThrough) || ifs.interestThrough) : ''), money(ifs.estLoanPayments), '', { lock: f.estimatedSaleDate ? 'Interest accrued to the estimated sell date — locked' : 'Interest accrued to today; add an Estimated Sell Date to project further — locked' }) : '') +
+          ln('Projected Selling Costs', money(ic.selling), '', { close: 'Selling' }) + (ic.after ? ln(esc(f.otherCostsLabel || 'Other Costs'), money(ic.after)) : '') +
+          (nums.adjustments ? ln(esc(nums.adjustmentsLabel || 'Credits'), '<span class="pos">' + money(nums.adjustments) + '</span>') : '') +
+          (nums.purchaseCredits ? ln('Purchase Credits', '<span class="pos">' + money(nums.purchaseCredits) + '</span>') : '') +
+          ln('Total Cost If Sold', money(ifs.totalCost), 'tot', { lock: 'Sum of price and costs minus credits — locked' }) + ln('Profit If Sold', sMoney(ifs.profit), 'tot', { lock: 'Projected sale price minus total cost — locked' }) +
+          ln('Return On Cash If Sold', sPct(ifs.roiCash), 'tot') + '</div></div>' +
+          '<div class="card rule"><h2>Partners If Sold</h2><p class="meta">Projection only · cash back first, then the split</p>' +
+          (ifs.investors.length ? '<table class="t"><thead><tr><th>Partner</th><th class="r">Cash In</th><th class="r">Profit Share</th><th class="r">Payout If Sold</th></tr></thead><tbody>' + ifs.investors.map(function (i) { return '<tr><td>' + esc(i.name) + '</td><td class="r num">' + money(i.capital, 0) + '</td><td class="r num">' + sMoney(i.profitShare, 0) + '</td><td class="r num"><b>' + money(i.distribution, 0) + '</b></td></tr>'; }).join('') + '</tbody></table>' : '<p class="empty">No partners listed.</p>') +
+          '</div></div>';
+        if (ifs.payout) html += '<details class="breakdn ifsold"><summary>If Sold · Purchase To Payout</summary>' + payoutCard(ifs.payout) + '</details>';
+      }
       if (own) html += '<div class="label">Expenses</div><div id="proex"></div>';
       html += '<div class="label">Inventory Needs List</div><div id="invlist"></div>';
       html += '<div class="label">Documents' + info('PDF, JPG or PNG, under 10 MB. Click the name to open.', 'h:Documents') + '</div><div id="tdocs"></div>';
@@ -1153,7 +1189,7 @@
   }
 
   var FLIP_FIELDS = [['address', 'Property Address', 'text'], ['city', 'City, State Zip', 'text'], ['purchaseDate', 'Purchase Close Date', 'date'], ['saleDate', 'Sale Close Date', 'date'],
-    ['purchasePrice', 'Purchase Price', 'num'], ['loanAmount', 'Loan Amount', 'num'], ['lender', 'Lender', 'text'], ['interestRate', 'Interest Rate (% / year)', 'num'], ['loanPayMode', 'Payment', 'paymode'], ['monthlyPayment', 'Monthly Payment', 'num'], ['closingInterest', 'Amount', 'num'], ['estimatedSaleDate', 'Estimated Sell Date', 'date'], ['buyClosingCosts', 'Buying Closing Costs', 'num'],
+    ['purchasePrice', 'Purchase Price', 'num'], ['loanAmount', 'Loan Amount', 'num'], ['lender', 'Lender', 'text'], ['interestRate', 'Interest Rate (% / year)', 'num'], ['loanStartDate', 'Interest Starts', 'date'], ['loanPayMode', 'Payment', 'paymode'], ['monthlyPayment', 'Monthly Payment', 'num'], ['closingInterest', 'Amount', 'num'], ['estimatedSaleDate', 'Estimated Sell Date', 'date'], ['buyClosingCosts', 'Buying Closing Costs', 'num'],
     ['rehabBudget', 'Rehab Budget', 'num'], ['rehabSpent', 'Rehab Spent', 'num'], ['holdingCosts', 'Holding Costs', 'num'], ['sellingCosts', 'Selling Costs', 'num'],
     ['adjustments', 'Credits', 'num'], ['adjustmentsLabel', 'Credits Label', 'text'],
     ['purchaseCredits', 'Purchase Credits', 'num'],
@@ -2196,11 +2232,18 @@
       // Purchase Cash entries are partners' money toward the price (capital), so they are excluded from Total Expenses. They still appear as rows in the table.
       var isPc = function (e) { return C.phaseOf(e) === 'Purchase Cash'; };
       var exp = rows.filter(function (e) { return !isPc(e); });
+      // Unsold flip: at-sale lines are projections (paid from a future sale), so they stay out of Total Expenses.
+      var projAt = 0;
+      if (!isHolding(f) && f.status !== 'Sold') {
+        projAt = exp.filter(function (e) { return C.atSaleOf(e); }).reduce(function (t, e) { return t + e.amount; }, 0);
+        exp = exp.filter(function (e) { return !C.atSaleOf(e); });
+      }
       var total = exp.reduce(function (t, e) { return t + e.amount; }, 0);
       var off = exp.filter(function (e) { return C.DEAL_PHASES.indexOf(C.phaseOf(e)) < 0; }).reduce(function (t, e) { return t + e.amount; }, 0);
       host.innerHTML = '<div class="card tblwrap"><div class="exhead"><div class="kpi"><div class="k">Total Expenses' + lock('Sum of this property’s expense entries (not including Purchase Cash capital) — locked') + info(off ? money(off) + ' of these entries are marked Excluded or Operating, so they are not in the deal numbers' : '') + '</div><div class="v" style="font-size:24px;margin-top:6px">' + money(total) + '</div><div class="meta">' + exp.length + ' entr' + (exp.length === 1 ? 'y' : 'ies') + '</div></div>' +
         '<div class="row"><button type="button" class="btn sm" id="pxcsv">Export CSV</button><button type="button" class="btn sm gold" id="pxadd">Add Expense</button></div></div>' +
         (exp.length ? expenseBreakdownLines(exp, f) : '') +
+        (projAt ? '<div class="exbreak"><div class="exline"><span>Projected At Sale · Not Paid' + info('Projected lines to be paid from a future sale through escrow. Not part of Total Expenses or the actual numbers; they are used only in If Sold.') + '</span><span class="num">' + money(projAt) + '</span></div></div>' : '') +
         (rows.length ? '<details class="exdetails"><summary><span class="exd-show">Show Expense Details</span><span class="exd-hide">Hide Expense Details</span></summary>' : '') +
         '<table class="t"><thead><tr><th>Date</th><th>Payee</th><th>Category</th><th>Paid By</th><th>Method</th><th class="r">Amount</th><th>Receipt</th><th></th></tr></thead><tbody>' +
         (rows.length ? rows.map(function (e) {

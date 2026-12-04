@@ -3,6 +3,7 @@
 (function (root) {
   var BLACK = [0, 0, 7], WHITE = [251, 251, 251], GOLD1 = [234, 213, 158], GOLD2 = [213, 190, 135], RED1 = [239, 2, 7], RED2 = [154, 0, 7], INK = [40, 40, 46], MUTED = [120, 120, 128], LINE = [228, 226, 220];
   var libs = null;
+  var C = root.FlipCalc || {};   // calc.js loads first (index.html); flip PDFs use its display helpers
   function loadScript(src) { return new Promise(function (ok, no) { var s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = function () { no(new Error('Could not load the PDF tools. Check your connection and try again.')); }; document.head.appendChild(s); }); }
   function load() {
     if (libs) return libs;
@@ -147,6 +148,7 @@
 
   function flip(d) {
     var f = d.f, x = d.x, sold = f.status === 'Sold';
+    if (!sold && x && x.ifSold) return flipOpen(d);
     var R = Doc('Flip Report', f.address, f.city || '', d.who, f.status);
     R.hero(sold ? (x.profit < 0 ? 'Loss' : 'Profit') : (x.profit < 0 ? 'Projected Loss' : 'Projected Profit'), money(x.profit, 0), (sold ? 'Sold for ' : 'At a ') + money(f.salePrice, 0) + (sold ? '' : ' sale'), x.profit < 0);
     R.kpis([['Return On Cash', pct(x.roiCash), x.roiCash < 0 ? 'bad' : ''], ['Return On Total Cost', pct(x.roiCost), x.roiCost < 0 ? 'bad' : ''], ['Cash Invested', money(f.cashInvested, 0)], [sold ? 'Annualized (Simple)' : 'Days Held So Far', sold ? pct(x.simpleAnnual) : String(x.daysHeld || '-')]]);
@@ -165,6 +167,39 @@
     payoutSection(R, x.payout);
     expensesSection(R, d.expenses);
 
+    return R.finish();
+  }
+  /** Unsold flip: actual to-date numbers first, then a clearly labeled If Sold projection. */
+  function flipOpen(d) {
+    var f = d.f, x = d.x, p = x.ifSold, acc = x.accrued, c = x.costs || {}, ic = p.costs || {};
+    var R = Doc('Flip Report', f.address, f.city || '', d.who, f.status);
+    R.hero('Owed To Partners Today', money(x.owedToPartners, 0), 'Cash in only · profit splits at an actual sale', false);
+    R.kpis([['Cash In', money(f.cashInvested, 0)], [acc ? 'Loan Payoff Today' : 'Total Cost To Date', money(acc ? acc.payoff : x.totalCost, 0)], ['Interest Accrued', acc ? money(acc.interest, 0) : '-'], ['Days Held So Far', String(x.daysHeld || '-')]]);
+    R.section('The Numbers · Actual To Date');
+    var nums = C.numbersDisplayOf(f, x);
+    var rows = [['Purchase Price', money(f.purchasePrice)], ['Loan' + (f.lender ? ' · ' + f.lender : ''), money(nums.loan)]];
+    if (acc) rows.push(['Interest Accrued (' + acc.days + ' days from ' + fdate(acc.start) + ', ' + money(acc.perDay) + '/day)', money(acc.interest)], ['Loan Payoff Today', money(acc.payoff)]);
+    rows.push(['Buying Closing Costs', money(c.buying)], ['Rehab Spent (Budget ' + money(f.rehabBudget, 0) + ')', money(c.rehab)], ['Holding Costs', money(c.holding)]);
+    if (n(c.selling)) rows.push(['Selling Costs Paid', money(c.selling)]);
+    if (n(c.after)) rows.push([f.otherCostsLabel || 'Other Costs', money(c.after)]);
+    if (n(nums.purchaseCredits)) rows.push(['Purchase Credits', '-' + money(nums.purchaseCredits)]);
+    rows.push(['Total Cost To Date', money(x.totalCost), true]);
+    R.lines(rows);
+    R.note('Purchased ' + (fdate(f.purchaseDate) || '(needs date)') + ' · Actual numbers as of ' + (fdate(x.asOf) || x.asOf));
+    if (x.investors && x.investors.length) { R.section('Partners · Actual'); R.table(['Partner', 'Cash In', 'Split', 'Owed Back Today'], x.investors.map(function (i) { return [i.name, money(i.capital), pct(i.split, 1), money(i.distribution)]; }), { columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right' }, 3: { halign: 'right', fontStyle: 'bold' } } }); }
+    R.section('If Sold (Projection Only)');
+    var pr = [['Projected Sale Price', money(f.salePrice)], ['Buying Closing Costs', money(ic.buying)], ['Rehab Spent', money(ic.rehab)]];
+    if (n(ic.holding)) pr.push(['Holding Costs', money(ic.holding)]);
+    if (p.estLoanPayments) pr.push([(p.estLoanLabel || 'Loan Interest') + (p.interestThrough ? ' Through ' + fdate(p.interestThrough) : ''), money(p.estLoanPayments)]);
+    pr.push(['Projected Selling Costs', money(ic.selling)]);
+    if (n(ic.after)) pr.push([f.otherCostsLabel || 'Other Costs', money(ic.after)]);
+    if (n(nums.adjustments)) pr.push([nums.adjustmentsLabel || 'Credits', '-' + money(nums.adjustments)]);
+    if (n(nums.purchaseCredits)) pr.push(['Purchase Credits', '-' + money(nums.purchaseCredits)]);
+    pr.push(['Total Cost If Sold', money(p.totalCost), true], ['Profit If Sold', money(p.profit), true, p.profit < 0 ? 'bad' : ''], ['Return On Cash If Sold', pct(p.roiCash), true]);
+    R.lines(pr);
+    if (p.investors && p.investors.length) R.table(['Partner', 'Cash In', 'Profit Share If Sold', 'Payout If Sold'], p.investors.map(function (i) { return [i.name, money(i.capital, 0), money(i.profitShare, 0), money(i.distribution, 0)]; }), { columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right' }, 3: { halign: 'right', fontStyle: 'bold' } } });
+    payoutSection(R, p.payout);
+    expensesSection(R, d.expenses);
     return R.finish();
   }
   function holding(d) {

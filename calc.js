@@ -304,6 +304,8 @@
       return pmt > 0 && days ? r2(pmt * days * 12 / 365) : 0;
     }
     var loan = n(f.loanAmount) || n(f.loanBalance), rate = n(f.interestRate);
+    var iStart = loanStartOf(f);   // interest accrues from the loan's own start date when one is set
+    if (iStart && /^\d{4}-\d{2}-\d{2}$/.test(end)) { days = daysBetween(iStart, end); if (days < 0) days = 0; }
     return loan > 0 && rate > 0 && days ? r2(loan * (rate / 100) * days / 365) : 0;
   }
   /** Purchase To Payout, built from the live numbers (never stored). */
@@ -375,8 +377,100 @@
       return o;
     });
   }
-  /** A saved flip's numbers → totals, ROI, hold, investor distributions. Pass a flip through live() first when it has a ledger. */
+  /* ---------- Actual (to-date) numbers for unsold flips ---------- */
+  /** Date interest starts accruing: the loan's own start date when set (loanStartDate), else the purchase close date. */
+  function loanStartOf(f) { return normDate(f && f.loanStartDate) || normDate(f && f.purchaseDate) || ''; }
+  /** A deferred-interest loan (not Monthly) with an amount, a rate and a start date accrues simple interest, actual/365. */
+  function accruesInterest(f) {
+    return !!f && n(f.loanAmount) > 0 && n(f.interestRate) > 0 && loanPayModeOf(f) !== 'monthly' && !!loanStartOf(f);
+  }
+  /** Interest accrued from the loan start date through asOf (inclusive of asOf, exclusive of the start day), and the payoff then. */
+  function accruedInterestOf(f, asOf) {
+    if (!accruesInterest(f)) return null;
+    var start = loanStartOf(f), end = normDate(asOf) || start, loan = n(f.loanAmount), rate = n(f.interestRate);
+    var days = Math.max(0, daysBetween(start, end)), interest = r2(loan * (rate / 100) * days / 365);
+    return { loan: r2(loan), rate: rate, start: start, asOf: end, days: days, perDay: r2(loan * (rate / 100) / 365), interest: interest, payoff: r2(loan + interest) };
+  }
+  /** A projected at-sale loan-interest line (for example the Judith interest estimate). */
+  function isAtSaleInterest(a) { return !!a && /interest/i.test(String(a.payee || '') + ' ' + String(a.category || '')); }
+  /** Sum of the at-sale (not yet paid, paid from a future sale) lines per phase. */
+  function atSaleByPhase(L, skip) {
+    var out = { 'Buying': 0, 'Rehab': 0, 'Holding': 0, 'Selling': 0, 'After Sale': 0 };
+    ((L && L.atSale) || []).forEach(function (a) { if (a && out.hasOwnProperty(a.phase) && !(skip && skip(a))) out[a.phase] += n(a.amount); });
+    for (var k in out) out[k] = r2(out[k]);
+    return out;
+  }
+  var PHASE_FIELD = { 'Buying': 'buyClosingCosts', 'Rehab': 'rehabSpent', 'Holding': 'holdingCosts', 'Selling': 'sellingCosts', 'After Sale': 'otherCosts' };
+  /**
+   * "If sold" projection for an unsold flip: the full projected deal (at-sale lines included). When the loan accrues
+   * interest, any projected at-sale interest line is replaced by interest accrued to the estimated sell date (or today).
+   */
+  function ifSoldOf(f, today) {
+    var acc = accruedInterestOf(f, today), L = f.ledger, pf = f;
+    if (acc) {
+      pf = {}; for (var k in f) pf[k] = f[k];
+      pf._liveApplied = true;
+      if (L && L.atSale && L.atSale.some(isAtSaleInterest)) {
+        var drop = { 'Buying': 0, 'Rehab': 0, 'Holding': 0, 'Selling': 0, 'After Sale': 0 }, gone = 0, nl = {};
+        L.atSale.forEach(function (a) { if (isAtSaleInterest(a) && drop.hasOwnProperty(a.phase)) { drop[a.phase] += n(a.amount); gone += n(a.amount); } });
+        for (var j in L) nl[j] = L[j];
+        nl.atSale = L.atSale.filter(function (a) { return !isAtSaleInterest(a); });
+        nl.atSaleTotal = r2(n(L.atSaleTotal) - gone); nl.deal = r2(n(L.deal) - gone); nl.total = r2(n(L.total) - gone);
+        for (var ph in drop) if (drop[ph]) {
+          var key = { 'Buying': 'buying', 'Rehab': 'rehab', 'Holding': 'holding', 'Selling': 'selling', 'After Sale': 'after' }[ph];
+          nl[key] = r2(n(L[key]) - drop[ph]); pf[PHASE_FIELD[ph]] = r2(n(f[PHASE_FIELD[ph]]) - drop[ph]);
+        }
+        pf.ledger = nl;
+      }
+      var end = normDate(f.estimatedSaleDate);
+      if (!(end && end > (normDate(today) || ''))) end = normDate(today) || acc.asOf;
+      var fixed = loanPayModeOf(f) === 'closing' && n(f.closingInterest) > 0;   // an owner-typed at-closing amount still wins
+      if (!fixed) { pf.loanPayMode = 'closing'; pf.closingInterest = accruedInterestOf(f, end).interest; }
+      pf._interestThrough = fixed ? '' : end;
+    }
+    var x = flipCore(pf, today);
+    x.interestThrough = pf._interestThrough || '';
+    if (x.payout) { x.payout.title = 'If Sold · Purchase To Payout'; x.payout.saleTitle = 'If Sold Payout'; }
+    x.costs = { buying: n(pf.buyClosingCosts), rehab: n(pf.rehabSpent), holding: n(pf.holdingCosts), selling: n(pf.sellingCosts), after: n(pf.otherCosts) };
+    return x;
+  }
+  /**
+   * Actual numbers for an unsold flip (anything not Sold): only money already paid, plus lender interest accrued to today.
+   * No projected sale lines, no profit, and each partner is owed back exactly the cash they put in.
+   * The full projection is attached as x.ifSold.
+   */
+  function flipActual(f, today) {
+    today = normDate(today) || new Date().toISOString().slice(0, 10);
+    var proj = ifSoldOf(f, today), L = f.ledger, at = atSaleByPhase(L);
+    var costs = {
+      buying: r2(n(f.buyClosingCosts) - at['Buying']), rehab: r2(n(f.rehabSpent) - at['Rehab']), holding: r2(n(f.holdingCosts) - at['Holding']),
+      selling: r2(n(f.sellingCosts) - at['Selling']), after: r2(n(f.otherCosts) - at['After Sale'])
+    };
+    var acc = accruedInterestOf(f, today);
+    var interest = acc ? acc.interest : 0;
+    var totalCost = r2(n(f.purchasePrice) + costs.buying + costs.rehab + costs.holding + costs.selling + costs.after + interest - n(f.purchaseCredits));
+    var inv = proj.investors.map(function (i) {
+      var o = {}; for (var k in i) o[k] = i[k];
+      o.profitShare = 0; o.distribution = r2(n(i.capital)); o.owedBack = o.distribution;
+      return o;
+    });
+    var owed = r2(inv.reduce(function (t, i) { return t + i.distribution; }, 0));
+    var out = { actual: true, totalCost: totalCost, profit: null, roiCash: null, roiCost: null, daysHeld: proj.daysHeld,
+      needsSaleDate: false, needsPurchaseDate: proj.needsPurchaseDate, simpleAnnual: null, compoundAnnual: null,
+      investors: inv, payout: null, rehabVariance: r2(costs.rehab - n(f.rehabBudget)), live: proj.live,
+      estLoanPayments: 0, estLoanLabel: estimatedLoanLabelOf(f), loanPayMode: loanPayModeOf(f),
+      costs: costs, accrued: acc, owedToPartners: owed, asOf: today, ifSold: proj };
+    Object.defineProperty(out, 'f', { value: f, enumerable: false });
+    return out;
+  }
+  /** A saved flip's numbers. Sold → final numbers. Anything else → actual to-date numbers, with the projection under x.ifSold. */
   function flip(f, today) {
+    if (f && f.ledger && !f._liveApplied) { f = ledgerLive(f); f._liveApplied = true; }
+    if (f && f.status !== 'Sold') return flipActual(f, today);
+    return flipCore(f, today);
+  }
+  /** Full deal math (final for Sold; the projection for anything else). Pass a flip through live() first when it has a ledger. */
+  function flipCore(f, today) {
     if (f && f.ledger && !f._liveApplied) { f = ledgerLive(f); f._liveApplied = true; }
     var estLoan = estimatedLoanCostOf(f, today);
     var totalCost = n(f.purchasePrice) + n(f.buyClosingCosts) + n(f.rehabSpent) + n(f.holdingCosts) + n(f.sellingCosts) + n(f.otherCosts) + estLoan - n(f.adjustments) - n(f.purchaseCredits);
@@ -823,6 +917,6 @@
     };
   }
 
-  var api = { splitsOf: splitsOf, ledgerSum: ledgerSum, payerMatches: ledgerPayerMatches, estimate: estimate, flip: flip, holding: holding, holdingTaxYears: holdingTaxYears, holdingClassOf: holdingClassOf, unitsOf: unitsOf, depositsOf: depositsOf, earliestStart: earliestStart, monthlyRentOf: monthlyRentOf, live: ledgerLive, ledger: ledger, ledgers: ledgers, phaseOf: ledgerPhase, atSaleOf: ledgerAtSale, payerOf: ledgerPayer, PHASES: LEDGER_PHASES, DEAL_PHASES: LEDGER_DEAL, daysBetween: daysBetween, monthsBetween: monthsBetween, annualize: annualize, n: n, downPayment: downPayment, cashToPurchase: cashToPurchase, afterSaleNotAtSale: afterSaleNotAtSale, purchaseCreditsOf: purchaseCreditsOf, saleClosingOf: saleClosingOf, SALE_CLOSING_LINES: SALE_CLOSING_LINES, numbersDisplayOf: numbersDisplayOf, purchaseClosingOf: purchaseClosingOf, PURCHASE_CLOSING_LINES: PURCHASE_CLOSING_LINES, parseOverrides: parseOverrides, applyOverrides: applyOverrides, normDate: normDate, fmtDate: fmtDate, purchaseDateOf: purchaseDateOf, applyFlipOverlay: applyFlipOverlay, shouldShowLoading: shouldShowLoading, expenseCatKey: expenseCatKey, expenseYearKey: expenseYearKey, expenseTotalsOf: expenseTotalsOf, hasLoan: hasLoan, loanPayModeOf: loanPayModeOf, estimatedLoanCostOf: estimatedLoanCostOf, estimatedLoanLabelOf: estimatedLoanLabelOf, atSaleLoanInterestRecorded: atSaleLoanInterestRecorded };
+  var api = { splitsOf: splitsOf, ledgerSum: ledgerSum, payerMatches: ledgerPayerMatches, estimate: estimate, flip: flip, holding: holding, holdingTaxYears: holdingTaxYears, holdingClassOf: holdingClassOf, unitsOf: unitsOf, depositsOf: depositsOf, earliestStart: earliestStart, monthlyRentOf: monthlyRentOf, live: ledgerLive, ledger: ledger, ledgers: ledgers, phaseOf: ledgerPhase, atSaleOf: ledgerAtSale, payerOf: ledgerPayer, PHASES: LEDGER_PHASES, DEAL_PHASES: LEDGER_DEAL, daysBetween: daysBetween, monthsBetween: monthsBetween, annualize: annualize, n: n, downPayment: downPayment, cashToPurchase: cashToPurchase, afterSaleNotAtSale: afterSaleNotAtSale, purchaseCreditsOf: purchaseCreditsOf, saleClosingOf: saleClosingOf, SALE_CLOSING_LINES: SALE_CLOSING_LINES, numbersDisplayOf: numbersDisplayOf, purchaseClosingOf: purchaseClosingOf, PURCHASE_CLOSING_LINES: PURCHASE_CLOSING_LINES, parseOverrides: parseOverrides, applyOverrides: applyOverrides, normDate: normDate, fmtDate: fmtDate, purchaseDateOf: purchaseDateOf, applyFlipOverlay: applyFlipOverlay, shouldShowLoading: shouldShowLoading, expenseCatKey: expenseCatKey, expenseYearKey: expenseYearKey, expenseTotalsOf: expenseTotalsOf, hasLoan: hasLoan, loanPayModeOf: loanPayModeOf, estimatedLoanCostOf: estimatedLoanCostOf, estimatedLoanLabelOf: estimatedLoanLabelOf, atSaleLoanInterestRecorded: atSaleLoanInterestRecorded, flipCore: flipCore, ifSoldOf: ifSoldOf, accruedInterestOf: accruedInterestOf, accruesInterest: accruesInterest, loanStartOf: loanStartOf, atSaleByPhase: atSaleByPhase };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.FlipCalc = api;
 })(this);
